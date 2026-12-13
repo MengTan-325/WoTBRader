@@ -119,64 +119,80 @@ class BattleCaptureService : Service() {
         }, handler)
     }
 
+    private data class NameLine(val text: String, val centerX: Float, val centerY: Float)
+
     private fun recognizeRoster(frame: Bitmap) {
         val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        val crops = ArrayList<Bitmap>(14)
-        val tasks = ArrayList<Task<Text>>(14)
-        try {
-            for (side in 0..1) {
-                for (row in 0..6) {
-                    val x1 = if (side == 0) LEFT_X1 else RIGHT_X1
-                    val x2 = if (side == 0) LEFT_X2 else RIGHT_X2
-                    val centerY = ROW_CENTERS[row]
-                    val left = (frame.width * x1).toInt().coerceIn(0, frame.width - 1)
-                    val right = (frame.width * x2).toInt().coerceIn(left + 1, frame.width)
-                    val top = (frame.height * (centerY - ROW_HALF_HEIGHT)).toInt().coerceIn(0, frame.height - 1)
-                    val bottom = (frame.height * (centerY + ROW_HALF_HEIGHT)).toInt().coerceIn(top + 1, frame.height)
-                    val crop = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
-                    crops.add(crop)
-                    tasks.add(recognizer.process(InputImage.fromBitmap(crop, 0)))
+        recognizer.process(InputImage.fromBitmap(frame, 0))
+            .addOnSuccessListener { result ->
+                val lines = result.textBlocks.flatMap { block ->
+                    block.lines.mapNotNull { line ->
+                        val box = line.boundingBox ?: return@mapNotNull null
+                        val text = line.text.trim()
+                        if (text.isBlank()) return@mapNotNull null
+                        NameLine(
+                            text = text,
+                            centerX = (box.left + box.right) / 2f / frame.width,
+                            centerY = (box.top + box.bottom) / 2f / frame.height
+                        )
+                    }
                 }
-            }
-        } catch (_: Exception) {
-            crops.forEach { it.recycle() }
-            recognizer.close()
-            frame.recycle()
-            return
-        }
 
-        Tasks.whenAllComplete(tasks).addOnSuccessListener {
-            val roster = JSONArray()
-            val canonicalNames = ArrayList<String>(14)
-            for (index in 0 until 14) {
-                val task = tasks[index]
-                val name = if (task.isSuccessful) {
-                    task.result?.text?.lineSequence()?.joinToString("") { it.trim() }?.trim().orEmpty()
-                } else ""
-                val team = if (index < 7) "ally" else "enemy"
-                val teamPosition = index % 7
-                canonicalNames.add(name)
-                roster.put(JSONObject()
-                    .put("slot", index + 1)
-                    .put("team", team)
-                    .put("team_position", teamPosition + 1)
-                    .put("nickname", name)
-                    .put("recognized", name.isNotBlank()))
-            }
-            // Require at least 10 non-empty slots before treating a frame as a roster.
-            // Empty rows remain explicit so the server/UI can preserve all 14 positions.
-            if (canonicalNames.count { it.isNotBlank() } >= 10) {
-                val key = canonicalNames.joinToString("|")
-                if (key != lastUploadKey) {
-                    lastUploadKey = key
-                    uploadRoster(roster)
+                // Full-frame OCR: select text by relative screen zones, then infer
+                // the seven row positions from the detected text rather than fixed pixels.
+                val verticalCandidates = lines.filter { it.centerY in 0.20f..0.80f }
+                val allies = selectSevenNames(
+                    verticalCandidates.filter { it.centerX in 0.12f..0.39f }
+                )
+                val enemies = selectSevenNames(
+                    verticalCandidates.filter { it.centerX in 0.57f..0.94f }
+                )
+
+                val roster = JSONArray()
+                val allNames = ArrayList<String>(14)
+                for (index in 0 until 14) {
+                    val line = if (index < 7) allies.getOrNull(index) else enemies.getOrNull(index - 7)
+                    val name = line?.text.orEmpty()
+                    allNames.add(name)
+                    roster.put(JSONObject()
+                        .put("slot", index + 1)
+                        .put("team", if (index < 7) "ally" else "enemy")
+                        .put("team_position", if (index < 7) index + 1 else index - 6)
+                        .put("nickname", name)
+                        .put("recognized", name.isNotBlank()))
+                }
+
+                // Avoid uploading partial/loading frames; preserve empty slots in a valid roster.
+                if (allNames.count { it.isNotBlank() } >= 10) {
+                    val key = allNames.joinToString("|")
+                    if (key != lastUploadKey) {
+                        lastUploadKey = key
+                        uploadRoster(roster)
+                    }
                 }
             }
-        }.addOnCompleteListener {
-            crops.forEach { if (!it.isRecycled) it.recycle() }
-            if (!frame.isRecycled) frame.recycle()
-            recognizer.close()
+            .addOnCompleteListener {
+                if (!frame.isRecycled) frame.recycle()
+                recognizer.close()
+            }
+    }
+
+    private fun selectSevenNames(input: List<NameLine>): List<NameLine> {
+        if (input.isEmpty()) return emptyList()
+        val sorted = input.sortedBy { it.centerY }
+        val rows = ArrayList<MutableList<NameLine>>()
+        for (line in sorted) {
+            val current = rows.lastOrNull()
+            if (current == null || kotlin.math.abs(current.map { it.centerY }.average().toFloat() - line.centerY) > 0.040f) {
+                rows.add(mutableListOf(line))
+            } else {
+                current.add(line)
+            }
         }
+        return rows.map { row ->
+            // If OCR splits a row into multiple pieces, prefer the longest plausible text segment.
+            row.maxByOrNull { it.text.length }!!
+        }.take(7)
     }
 
     private fun uploadRoster(players: JSONArray) {
