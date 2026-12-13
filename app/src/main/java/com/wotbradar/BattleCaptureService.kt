@@ -190,7 +190,7 @@ class BattleCaptureService : Service() {
         val right = (frame.width * CROP_RIGHT).toInt().coerceIn(left + 1, frame.width)
         val bottom = (frame.height * CROP_BOTTOM).toInt().coerceIn(top + 1, frame.height)
         val cropped = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
-        textRecognizer.process(InputImage.fromBitmap(cropped, 0))
+        getTextRecognizer().process(InputImage.fromBitmap(cropped, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { block ->
                     block.lines.mapNotNull { line ->
