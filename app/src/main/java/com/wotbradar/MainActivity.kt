@@ -14,7 +14,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Groups
@@ -102,76 +101,65 @@ private fun RadarApp(
     onStopCapture: () -> Unit
 ) {
     MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Page, surface = Color.White, onSurface = Ink)) {
-        LazyColumn(
-            Modifier.fillMaxSize().background(Page),
-            contentPadding = PaddingValues(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        Column(
+            Modifier.fillMaxSize().background(Page).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("WoTB RADAR", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
-                    Text("战斗加载界面 · 14 名玩家昵称识别", color = Muted, fontSize = 13.sp)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("WoTB RADAR", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text("战斗加载界面 · 14 名玩家昵称", color = Muted, fontSize = 11.sp)
             }
-            item {
-                Column(
-                    Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(18.dp)).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Screenshot, null, tint = Accent)
-                        Spacer(Modifier.width(8.dp))
-                        Text("屏幕捕获与识别", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    }
-                    Text(
-                        "请在进入战斗前启动。授权后保持服务运行；检测到战斗加载名单时会自动识别左右两队昵称。",
-                        color = Muted, fontSize = 13.sp
-                    )
-                    Button(onClick = onStartCapture, modifier = Modifier.fillMaxWidth()) {
-                        Text("授权并开始自动识别")
-                    }
-                    OutlinedButton(onClick = onStopCapture, modifier = Modifier.fillMaxWidth()) {
-                        Text("停止捕获")
-                    }
-                    Text(status, color = Accent, fontSize = 12.sp)
-                }
-            }
-            item {
+            Column(
+                Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(13.dp)).padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Groups, null, tint = Accent)
-                    Spacer(Modifier.width(8.dp))
-                    Text("本场玩家昵称", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("屏幕捕获", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Spacer(Modifier.weight(1f))
-                    Text("${roster.count { it.isNotBlank() }}/14 已识别", color = Muted, fontSize = 12.sp)
+                    Text(status, color = Accent, fontSize = 10.sp, maxLines = 1)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onStartCapture, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 7.dp)) {
+                        Text("授权并开始识别", fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = onStopCapture, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 7.dp)) {
+                        Text("停止捕获", fontSize = 12.sp)
+                    }
                 }
             }
-            items(14) { index ->
-                PlayerSlot(index + 1, if (index < 7) "己方" else "敌方", roster.getOrNull(index).orEmpty())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("本场玩家昵称", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Spacer(Modifier.weight(1f))
+                Text("${roster.count { it.isNotBlank() }}/14 已识别", color = Muted, fontSize = 11.sp)
             }
-            item {
-                Text(
-                    "当前版本只负责截屏与昵称 OCR。Replay 自动读取、玩家数据查询和服务器接口暂不启用。",
-                    color = Muted, fontSize = 12.sp
-                )
+            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("己方", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    for (index in 0 until 7) PlayerSlot(index + 1, roster.getOrNull(index).orEmpty())
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("敌方", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    for (index in 7 until 14) PlayerSlot(index + 1, roster.getOrNull(index).orEmpty())
+                }
             }
+            Text("当前仅提供截屏与昵称 OCR；Replay 和 Shizuku 功能已移除。", color = Muted, fontSize = 10.sp)
         }
     }
 }
 
 @Composable
-private fun PlayerSlot(number: Int, side: String, nickname: String) {
+private fun PlayerSlot(number: Int, nickname: String) {
     Row(
-        Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(12.dp)).padding(horizontal = 13.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().height(34.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(number.toString().padStart(2, '0'), color = Muted, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.width(12.dp))
-        Text(side, color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.width(12.dp))
+        Text(number.toString().padStart(2, '0'), color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(6.dp))
         Text(
             nickname.ifBlank { "未识别" },
             color = if (nickname.isBlank()) Color(0xFF9AA0AA) else Ink,
-            fontWeight = FontWeight.Medium
+            fontSize = 11.sp,
+            maxLines = 1
         )
     }
 }
