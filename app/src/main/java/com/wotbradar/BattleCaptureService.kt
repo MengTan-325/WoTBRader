@@ -34,6 +34,8 @@ class BattleCaptureService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_SERVER_URL = "server_url"
+        const val ACTION_ROSTER_UPDATED = "com.wotbradar.ROSTER_UPDATED"
+        const val EXTRA_ROSTER_JSON = "roster_json"
         private const val CHANNEL = "radar_capture"
         private const val NOTIFICATION_ID = 24
 
@@ -161,6 +163,8 @@ class BattleCaptureService : Service() {
                         .put("nickname", name)
                         .put("recognized", name.isNotBlank()))
                 }
+
+                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()))
 
                 // Avoid uploading partial/loading frames; preserve empty slots in a valid roster.
                 if (allNames.count { it.isNotBlank() } >= 10) {
