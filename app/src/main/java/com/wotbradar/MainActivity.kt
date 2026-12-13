@@ -1,5 +1,9 @@
 package com.wotbradar
 
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import org.json.JSONArray
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -34,6 +38,16 @@ private val Accent = Color(0xFF356AE6)
 private val Page = Color(0xFFF3F5F9)
 
 class MainActivity : ComponentActivity() {
+    private val liveRoster = mutableStateListOf<String>().apply { repeat(14) { add("") } }
+    private val rosterReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val raw = intent?.getStringExtra(BattleCaptureService.EXTRA_ROSTER_JSON) ?: return
+            try {
+                val data = JSONArray(raw)
+                for (i in 0 until 14) liveRoster[i] = data.optJSONObject(i)?.optString("nickname", "").orEmpty()
+            } catch (_: Exception) { }
+        }
+    }
     private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
             val service = Intent(this, BattleCaptureService::class.java).apply {
@@ -47,7 +61,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { RadarApp(
+        ContextCompat.registerReceiver(this, rosterReceiver, IntentFilter(BattleCaptureService.ACTION_ROSTER_UPDATED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        setContent { RadarApp(liveRoster,
             onStartCapture = {
                 val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 projectionLauncher.launch(manager.createScreenCaptureIntent())
@@ -56,11 +71,12 @@ class MainActivity : ComponentActivity() {
             onServerChanged = { getSharedPreferences("radar", MODE_PRIVATE).edit().putString("server", it).apply() }
         ) }
     }
+    override fun onDestroy() { unregisterReceiver(rosterReceiver); super.onDestroy() }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onServerChanged: (String) -> Unit) {
+private fun RadarApp(roster: List<String>, onStartCapture: () -> Unit, onStopCapture: () -> Unit, onServerChanged: (String) -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     var server by remember { mutableStateOf("") }
     var replay by remember { mutableStateOf("尚未选择 Replay 文件") }
@@ -82,7 +98,7 @@ private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onSe
             }
         }) { padding ->
             when (tab) {
-                0 -> BattleScreen(Modifier.padding(padding), onStartCapture, onStopCapture)
+                0 -> BattleScreen(Modifier.padding(padding), roster, onStartCapture, onStopCapture)
                 1 -> ReplayScreen(Modifier.padding(padding), replay) { picker.launch(arrayOf("*/*")) }
                 else -> SettingsScreen(Modifier.padding(padding), server, { server = it; onServerChanged(it) }, shizukuState) {
                     shizukuState = ShizukuBridge.requestAccess(context) { result -> shizukuState = result }
@@ -94,7 +110,7 @@ private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onSe
 
 // Kept as a small helper so the Shizuku action can be invoked from Compose.
 @Composable
-private fun BattleScreen(modifier: Modifier, start: () -> Unit, stop: () -> Unit) {
+private fun BattleScreen(modifier: Modifier, roster: List<String>, start: () -> Unit, stop: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("尚未开始屏幕捕获") }
     val slots = remember { List(14) { it + 1 } }
@@ -126,11 +142,11 @@ private fun BattleScreen(modifier: Modifier, start: () -> Unit, stop: () -> Unit
                 Spacer(Modifier.width(8.dp))
                 Text("本场玩家数据", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Spacer(Modifier.weight(1f))
-                Text("14 个位置", color = Muted, fontSize = 12.sp)
+                Text("${roster.count { it.isNotBlank() }}/14 已识别", color = Muted, fontSize = 12.sp)
             }
         }
         for (index in 0 until 14) {
-            item { PlayerSlot(index + 1, if (index < 7) "己方" else "敌方", "") }
+            item { PlayerSlot(index + 1, if (index < 7) "己方" else "敌方", roster.getOrNull(index).orEmpty()) }
         }
         item { Text("说明：灰色栏表示尚无查询结果。当前需要配置兼容的服务器 API 后才能显示真实玩家数据。", color = Muted, fontSize = 12.sp) }
     }
