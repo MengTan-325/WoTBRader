@@ -139,57 +139,20 @@ class BattleCaptureService : Service() {
 
     private data class NameLine(val text: String, val centerX: Float, val centerY: Float)
 
-    // First OCR only the small header strip. "友军" + "敌军" are stable anchors
-    // on the supplied loading screen and avoid running full roster OCR in battle.
-    private fun detectRosterScreen(frame: Bitmap) {
-        val left = (frame.width * 0.10f).toInt().coerceIn(0, frame.width - 1)
-        val top = (frame.height * 0.18f).toInt().coerceIn(0, frame.height - 1)
-        val right = (frame.width * 0.92f).toInt().coerceIn(left + 1, frame.width)
-        val bottom = (frame.height * 0.29f).toInt().coerceIn(top + 1, frame.height)
-        val header = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
-        getTextRecognizer().process(InputImage.fromBitmap(header, 0))
-            .addOnSuccessListener { result ->
-                val headerText = result.text.replace(Regex("\\s+"), "")
-                val matched = headerText.contains("友军") && headerText.contains("敌军")
-                if (matched) {
-                    missedRosterFrames = 0
-                    if (!rosterScreenDetected) {
-                        rosterScreenDetected = true
-                        sendCaptureStatus("检测到战斗名单界面，正在快速提取 14 名昵称…")
-                        recognizeRoster(frame)
-                    } else {
-                        frame.recycle()
-                        frameProcessing = false
-                    }
-                } else {
-                    missedRosterFrames++
-                    if (missedRosterFrames >= 2) rosterScreenDetected = false
-                    frame.recycle()
-                    frameProcessing = false
-                    if (!rosterScreenDetected) sendCaptureStatus("正在检测战斗名单界面…")
-                }
-            }
-            .addOnFailureListener { error ->
-                frame.recycle()
-                frameProcessing = false
-                sendCaptureStatus("界面检测失败：${error.localizedMessage ?: error.javaClass.simpleName}")
-            }
-            .addOnCompleteListener {
-                if (!header.isRecycled) header.recycle()
-            }
-    }
-
     private fun sendCaptureStatus(status: String) {
         sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName)
             .putExtra(EXTRA_CAPTURE_STATUS, status))
     }
 
+    // One OCR pass over the actual player-name area both detects the roster screen
+    // and extracts names. No dependency on the small "友军/敌军" header text.
     private fun recognizeRoster(frame: Bitmap) {
         val left = (frame.width * CROP_LEFT).toInt().coerceIn(0, frame.width - 1)
         val top = (frame.height * CROP_TOP).toInt().coerceIn(0, frame.height - 1)
         val right = (frame.width * CROP_RIGHT).toInt().coerceIn(left + 1, frame.width)
         val bottom = (frame.height * CROP_BOTTOM).toInt().coerceIn(top + 1, frame.height)
         val cropped = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
+
         getTextRecognizer().process(InputImage.fromBitmap(cropped, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { block ->
@@ -197,30 +160,74 @@ class BattleCaptureService : Service() {
                         val box = line.boundingBox ?: return@mapNotNull null
                         val text = line.text.trim()
                         if (text.isBlank()) return@mapNotNull null
-                        NameLine(text, (box.left + box.right) / 2f / cropped.width, (box.top + box.bottom) / 2f / cropped.height)
+                        NameLine(
+                            text,
+                            (box.left + box.right) / 2f / cropped.width,
+                            (box.top + box.bottom) / 2f / cropped.height
+                        )
                     }
+                }.filter { it.centerY in 0.02f..0.98f }
+
+                // The screenshot has two separated nickname columns. Require several
+                // text rows on BOTH sides before calling this a battle roster screen.
+                val allyCandidates = lines.filter { it.centerX in 0.04f..0.35f }
+                val enemyCandidates = lines.filter { it.centerX in 0.68f..0.99f }
+                val allies = selectSevenNames(allyCandidates)
+                val enemies = selectSevenNames(enemyCandidates)
+                val isRoster = allies.size >= 3 && enemies.size >= 3
+
+                if (!isRoster) {
+                    missedRosterFrames++
+                    if (missedRosterFrames >= 2) {
+                        rosterScreenDetected = false
+                        sendCaptureStatus(
+                            "未检测到名单：左侧文字 ${allies.size} 行，右侧文字 ${enemies.size} 行"
+                        )
+                    }
+                    return@addOnSuccessListener
                 }
-                val verticalCandidates = lines.filter { it.centerY in 0.02f..0.98f }
-                // Nickname columns only: exclude tank labels and vehicle icons in the center.
-                val allies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.04f..0.35f })
-                val enemies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.68f..0.99f })
+
+                missedRosterFrames = 0
+                val isNewRoster = !rosterScreenDetected
+                rosterScreenDetected = true
+
                 val roster = JSONArray()
                 val allNames = ArrayList<String>(14)
                 for (index in 0 until 14) {
                     val line = if (index < 7) allies.getOrNull(index) else enemies.getOrNull(index - 7)
                     val name = line?.text.orEmpty()
                     allNames.add(name)
-                    roster.put(JSONObject().put("slot", index + 1).put("team", if (index < 7) "ally" else "enemy").put("team_position", if (index < 7) index + 1 else index - 6).put("nickname", name).put("recognized", name.isNotBlank()))
+                    roster.put(
+                        JSONObject()
+                            .put("slot", index + 1)
+                            .put("team", if (index < 7) "ally" else "enemy")
+                            .put("team_position", if (index < 7) index + 1 else index - 6)
+                            .put("nickname", name)
+                            .put("recognized", name.isNotBlank())
+                    )
                 }
+
                 val recognizedCount = allNames.count { it.isNotBlank() }
-                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()).putExtra(EXTRA_CAPTURE_STATUS, "已提取 $recognizedCount/14 个候选昵称"))
+                sendBroadcast(
+                    Intent(ACTION_ROSTER_UPDATED).setPackage(packageName)
+                        .putExtra(EXTRA_ROSTER_JSON, roster.toString())
+                        .putExtra(
+                            EXTRA_CAPTURE_STATUS,
+                            if (isNewRoster) "检测到名单界面，已提取 $recognizedCount/14 个昵称"
+                            else "名单界面已确认，当前提取 $recognizedCount/14 个昵称"
+                        )
+                )
+
                 if (recognizedCount >= 10) {
                     val key = allNames.joinToString("|")
-                    if (key != lastUploadKey) { lastUploadKey = key; uploadRoster(roster) }
+                    if (key != lastUploadKey) {
+                        lastUploadKey = key
+                        uploadRoster(roster)
+                    }
                 }
             }
             .addOnFailureListener { error ->
-                sendCaptureStatus("昵称提取失败：${error.localizedMessage ?: error.javaClass.simpleName}")
+                sendCaptureStatus("名单区域 OCR 失败：${error.localizedMessage ?: error.javaClass.simpleName}")
             }
             .addOnCompleteListener {
                 if (!cropped.isRecycled) cropped.recycle()
