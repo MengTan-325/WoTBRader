@@ -36,6 +36,7 @@ class BattleCaptureService : Service() {
         const val EXTRA_SERVER_URL = "server_url"
         const val ACTION_ROSTER_UPDATED = "com.wotbradar.ROSTER_UPDATED"
         const val EXTRA_ROSTER_JSON = "roster_json"
+        const val EXTRA_CAPTURE_STATUS = "capture_status"
         private const val CHANNEL = "radar_capture"
         private const val NOTIFICATION_ID = 24
 
@@ -82,6 +83,7 @@ class BattleCaptureService : Service() {
     }
 
     private fun beginCapture(code: Int, data: Intent) {
+        sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_CAPTURE_STATUS, "屏幕捕获已启动，正在等待战斗加载名单…"))
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(code, data)
         val metrics = resources.displayMetrics
@@ -164,7 +166,8 @@ class BattleCaptureService : Service() {
                         .put("recognized", name.isNotBlank()))
                 }
 
-                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()))
+                val recognizedCount = allNames.count { it.isNotBlank() }
+                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()).putExtra(EXTRA_CAPTURE_STATUS, "OCR 已运行：识别到 $recognizedCount/14 个候选昵称"))
 
                 // Avoid uploading partial/loading frames; preserve empty slots in a valid roster.
                 if (allNames.count { it.isNotBlank() } >= 10) {
