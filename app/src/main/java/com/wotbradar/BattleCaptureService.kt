@@ -115,7 +115,7 @@ class BattleCaptureService : Service() {
                 val bitmap = Bitmap.createBitmap(padded, 0, 0, width, height)
                 padded.recycle()
                 frameProcessing = true
-                detectRosterScreen(bitmap)
+                recognizeRoster(bitmap)
             } catch (error: Exception) {
                 frameProcessing = false
                 sendCaptureStatus("截图处理失败：${error.localizedMessage ?: error.javaClass.simpleName}")
