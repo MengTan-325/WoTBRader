@@ -38,10 +38,12 @@ class BattleCaptureService : Service() {
         private const val NOTIFICATION_ID = 24
 
         // Compact crop around the 14-player roster, based on the supplied loading-screen sample.
-        private const val CROP_LEFT = 0.105f
-        private const val CROP_TOP = 0.235f
-        private const val CROP_RIGHT = 0.955f
-        private const val CROP_BOTTOM = 0.765f
+        // Calibrated from the user's 1536x691 battle loading screenshot.
+        // Keep the nickname columns and exclude the central tank-name columns.
+        private const val CROP_LEFT = 0.12f
+        private const val CROP_TOP = 0.25f
+        private const val CROP_RIGHT = 0.90f
+        private const val CROP_BOTTOM = 0.75f
     }
 
     private var projection: MediaProjection? = null
@@ -143,9 +145,9 @@ class BattleCaptureService : Service() {
                     }
                 }
                 val verticalCandidates = lines.filter { it.centerY in 0.02f..0.98f }
-                // Split at the screen midpoint; the previous narrow ranges discarded names near the center.
-                val allies = selectSevenNames(verticalCandidates.filter { it.centerX < 0.5f })
-                val enemies = selectSevenNames(verticalCandidates.filter { it.centerX >= 0.5f })
+                // Nickname columns only: exclude tank labels and vehicle icons in the center.
+                val allies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.04f..0.35f })
+                val enemies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.68f..0.99f })
                 val roster = JSONArray()
                 val allNames = ArrayList<String>(14)
                 for (index in 0 until 14) {
