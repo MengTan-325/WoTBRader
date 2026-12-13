@@ -109,13 +109,18 @@ class BattleCaptureService : Service() {
                 image.close()
             }
         }, handler)
+        // Android 14+ requires a MediaProjection callback before creating the virtual display.
+        projection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName)
+                    .putExtra(EXTRA_CAPTURE_STATUS, "系统已停止屏幕捕获"))
+                stopSelf()
+            }
+        }, handler)
         display = projection?.createVirtualDisplay(
             "WoTBRadarCapture", width, height, density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, handler
         )
-        projection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopSelf() }
-        }, handler)
     }
 
     private data class NameLine(val text: String, val centerX: Float, val centerY: Float)
@@ -138,8 +143,9 @@ class BattleCaptureService : Service() {
                     }
                 }
                 val verticalCandidates = lines.filter { it.centerY in 0.02f..0.98f }
-                val allies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.015f..0.36f })
-                val enemies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.57f..0.995f })
+                // Split at the screen midpoint; the previous narrow ranges discarded names near the center.
+                val allies = selectSevenNames(verticalCandidates.filter { it.centerX < 0.5f })
+                val enemies = selectSevenNames(verticalCandidates.filter { it.centerX >= 0.5f })
                 val roster = JSONArray()
                 val allNames = ArrayList<String>(14)
                 for (index in 0 until 14) {
@@ -154,6 +160,10 @@ class BattleCaptureService : Service() {
                     val key = allNames.joinToString("|")
                     if (key != lastUploadKey) { lastUploadKey = key; uploadRoster(roster) }
                 }
+            }
+            .addOnFailureListener { error ->
+                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName)
+                    .putExtra(EXTRA_CAPTURE_STATUS, "OCR 识别失败：${error.localizedMessage ?: error.javaClass.simpleName}"))
             }
             .addOnCompleteListener {
                 if (!cropped.isRecycled) cropped.recycle()
