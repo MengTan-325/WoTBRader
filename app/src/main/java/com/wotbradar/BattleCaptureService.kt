@@ -52,6 +52,13 @@ class BattleCaptureService : Service() {
     private var thread: HandlerThread? = null
     private var lastUploadKey = ""
     private var lastCaptureAt = 0L
+    private var frameProcessing = false
+    private var rosterScreenDetected = false
+    private var missedRosterFrames = 0
+    private var textRecognizerInstance: com.google.mlkit.vision.text.TextRecognizer? = null
+    private fun getTextRecognizer(): com.google.mlkit.vision.text.TextRecognizer {
+        return textRecognizerInstance ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()).also { textRecognizerInstance = it }
+    }
     private var serverUrl = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -92,7 +99,8 @@ class BattleCaptureService : Service() {
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         reader?.setOnImageAvailableListener({ source ->
             val now = System.currentTimeMillis()
-            if (now - lastCaptureAt < 2500L) {
+            // Sample at a modest rate; skip frames while ML Kit is still processing the previous one.
+            if (now - lastCaptureAt < 700L || frameProcessing) {
                 source.acquireLatestImage()?.close()
                 return@setOnImageAvailableListener
             }
@@ -106,7 +114,11 @@ class BattleCaptureService : Service() {
                 padded.copyPixelsFromBuffer(plane.buffer)
                 val bitmap = Bitmap.createBitmap(padded, 0, 0, width, height)
                 padded.recycle()
-                recognizeRoster(bitmap)
+                frameProcessing = true
+                detectRosterScreen(bitmap)
+            } catch (error: Exception) {
+                frameProcessing = false
+                sendCaptureStatus("截图处理失败：${error.localizedMessage ?: error.javaClass.simpleName}")
             } finally {
                 image.close()
             }
@@ -127,14 +139,58 @@ class BattleCaptureService : Service() {
 
     private data class NameLine(val text: String, val centerX: Float, val centerY: Float)
 
+    // First OCR only the small header strip. "友军" + "敌军" are stable anchors
+    // on the supplied loading screen and avoid running full roster OCR in battle.
+    private fun detectRosterScreen(frame: Bitmap) {
+        val left = (frame.width * 0.10f).toInt().coerceIn(0, frame.width - 1)
+        val top = (frame.height * 0.18f).toInt().coerceIn(0, frame.height - 1)
+        val right = (frame.width * 0.92f).toInt().coerceIn(left + 1, frame.width)
+        val bottom = (frame.height * 0.29f).toInt().coerceIn(top + 1, frame.height)
+        val header = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
+        getTextRecognizer().process(InputImage.fromBitmap(header, 0))
+            .addOnSuccessListener { result ->
+                val headerText = result.text.replace(Regex("\\s+"), "")
+                val matched = headerText.contains("友军") && headerText.contains("敌军")
+                if (matched) {
+                    missedRosterFrames = 0
+                    if (!rosterScreenDetected) {
+                        rosterScreenDetected = true
+                        sendCaptureStatus("检测到战斗名单界面，正在快速提取 14 名昵称…")
+                        recognizeRoster(frame)
+                    } else {
+                        frame.recycle()
+                        frameProcessing = false
+                    }
+                } else {
+                    missedRosterFrames++
+                    if (missedRosterFrames >= 2) rosterScreenDetected = false
+                    frame.recycle()
+                    frameProcessing = false
+                    if (!rosterScreenDetected) sendCaptureStatus("正在检测战斗名单界面…")
+                }
+            }
+            .addOnFailureListener { error ->
+                frame.recycle()
+                frameProcessing = false
+                sendCaptureStatus("界面检测失败：${error.localizedMessage ?: error.javaClass.simpleName}")
+            }
+            .addOnCompleteListener {
+                if (!header.isRecycled) header.recycle()
+            }
+    }
+
+    private fun sendCaptureStatus(status: String) {
+        sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName)
+            .putExtra(EXTRA_CAPTURE_STATUS, status))
+    }
+
     private fun recognizeRoster(frame: Bitmap) {
         val left = (frame.width * CROP_LEFT).toInt().coerceIn(0, frame.width - 1)
         val top = (frame.height * CROP_TOP).toInt().coerceIn(0, frame.height - 1)
         val right = (frame.width * CROP_RIGHT).toInt().coerceIn(left + 1, frame.width)
         val bottom = (frame.height * CROP_BOTTOM).toInt().coerceIn(top + 1, frame.height)
         val cropped = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
-        val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        recognizer.process(InputImage.fromBitmap(cropped, 0))
+        textRecognizer.process(InputImage.fromBitmap(cropped, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { block ->
                     block.lines.mapNotNull { line ->
@@ -157,20 +213,19 @@ class BattleCaptureService : Service() {
                     roster.put(JSONObject().put("slot", index + 1).put("team", if (index < 7) "ally" else "enemy").put("team_position", if (index < 7) index + 1 else index - 6).put("nickname", name).put("recognized", name.isNotBlank()))
                 }
                 val recognizedCount = allNames.count { it.isNotBlank() }
-                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()).putExtra(EXTRA_CAPTURE_STATUS, "名单区域 OCR：识别到 $recognizedCount/14 个候选昵称"))
+                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()).putExtra(EXTRA_CAPTURE_STATUS, "已提取 $recognizedCount/14 个候选昵称"))
                 if (recognizedCount >= 10) {
                     val key = allNames.joinToString("|")
                     if (key != lastUploadKey) { lastUploadKey = key; uploadRoster(roster) }
                 }
             }
             .addOnFailureListener { error ->
-                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName)
-                    .putExtra(EXTRA_CAPTURE_STATUS, "OCR 识别失败：${error.localizedMessage ?: error.javaClass.simpleName}"))
+                sendCaptureStatus("昵称提取失败：${error.localizedMessage ?: error.javaClass.simpleName}")
             }
             .addOnCompleteListener {
                 if (!cropped.isRecycled) cropped.recycle()
                 if (!frame.isRecycled) frame.recycle()
-                recognizer.close()
+                frameProcessing = false
             }
     }
 
@@ -235,6 +290,8 @@ class BattleCaptureService : Service() {
         reader?.close()
         projection?.stop()
         thread?.quitSafely()
+        textRecognizerInstance?.close()
+        textRecognizerInstance = null
         super.onDestroy()
     }
 }
