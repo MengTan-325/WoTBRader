@@ -18,10 +18,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.google.android.gms.tasks.Task
-import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.net.HttpURLConnection
@@ -40,13 +37,11 @@ class BattleCaptureService : Service() {
         private const val CHANNEL = "radar_capture"
         private const val NOTIFICATION_ID = 24
 
-        // Ratios calibrated against the supplied 1536 x 691 loading-screen sample.
-        private val ROW_CENTERS = floatArrayOf(0.318f, 0.382f, 0.447f, 0.511f, 0.575f, 0.640f, 0.704f)
-        private const val ROW_HALF_HEIGHT = 0.027f
-        private const val LEFT_X1 = 0.170f
-        private const val LEFT_X2 = 0.330f
-        private const val RIGHT_X1 = 0.600f
-        private const val RIGHT_X2 = 0.885f
+        // Compact crop around the 14-player roster, based on the supplied loading-screen sample.
+        private const val CROP_LEFT = 0.105f
+        private const val CROP_TOP = 0.235f
+        private const val CROP_RIGHT = 0.955f
+        private const val CROP_BOTTOM = 0.765f
     }
 
     private var projection: MediaProjection? = null
@@ -126,59 +121,42 @@ class BattleCaptureService : Service() {
     private data class NameLine(val text: String, val centerX: Float, val centerY: Float)
 
     private fun recognizeRoster(frame: Bitmap) {
+        val left = (frame.width * CROP_LEFT).toInt().coerceIn(0, frame.width - 1)
+        val top = (frame.height * CROP_TOP).toInt().coerceIn(0, frame.height - 1)
+        val right = (frame.width * CROP_RIGHT).toInt().coerceIn(left + 1, frame.width)
+        val bottom = (frame.height * CROP_BOTTOM).toInt().coerceIn(top + 1, frame.height)
+        val cropped = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
         val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        recognizer.process(InputImage.fromBitmap(frame, 0))
+        recognizer.process(InputImage.fromBitmap(cropped, 0))
             .addOnSuccessListener { result ->
                 val lines = result.textBlocks.flatMap { block ->
                     block.lines.mapNotNull { line ->
                         val box = line.boundingBox ?: return@mapNotNull null
                         val text = line.text.trim()
                         if (text.isBlank()) return@mapNotNull null
-                        NameLine(
-                            text = text,
-                            centerX = (box.left + box.right) / 2f / frame.width,
-                            centerY = (box.top + box.bottom) / 2f / frame.height
-                        )
+                        NameLine(text, (box.left + box.right) / 2f / cropped.width, (box.top + box.bottom) / 2f / cropped.height)
                     }
                 }
-
-                // Full-frame OCR: select text by relative screen zones, then infer
-                // the seven row positions from the detected text rather than fixed pixels.
-                val verticalCandidates = lines.filter { it.centerY in 0.20f..0.80f }
-                val allies = selectSevenNames(
-                    verticalCandidates.filter { it.centerX in 0.12f..0.39f }
-                )
-                val enemies = selectSevenNames(
-                    verticalCandidates.filter { it.centerX in 0.57f..0.94f }
-                )
-
+                val verticalCandidates = lines.filter { it.centerY in 0.02f..0.98f }
+                val allies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.015f..0.36f })
+                val enemies = selectSevenNames(verticalCandidates.filter { it.centerX in 0.57f..0.995f })
                 val roster = JSONArray()
                 val allNames = ArrayList<String>(14)
                 for (index in 0 until 14) {
                     val line = if (index < 7) allies.getOrNull(index) else enemies.getOrNull(index - 7)
                     val name = line?.text.orEmpty()
                     allNames.add(name)
-                    roster.put(JSONObject()
-                        .put("slot", index + 1)
-                        .put("team", if (index < 7) "ally" else "enemy")
-                        .put("team_position", if (index < 7) index + 1 else index - 6)
-                        .put("nickname", name)
-                        .put("recognized", name.isNotBlank()))
+                    roster.put(JSONObject().put("slot", index + 1).put("team", if (index < 7) "ally" else "enemy").put("team_position", if (index < 7) index + 1 else index - 6).put("nickname", name).put("recognized", name.isNotBlank()))
                 }
-
                 val recognizedCount = allNames.count { it.isNotBlank() }
-                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()).putExtra(EXTRA_CAPTURE_STATUS, "OCR 已运行：识别到 $recognizedCount/14 个候选昵称"))
-
-                // Avoid uploading partial/loading frames; preserve empty slots in a valid roster.
-                if (allNames.count { it.isNotBlank() } >= 10) {
+                sendBroadcast(Intent(ACTION_ROSTER_UPDATED).setPackage(packageName).putExtra(EXTRA_ROSTER_JSON, roster.toString()).putExtra(EXTRA_CAPTURE_STATUS, "名单区域 OCR：识别到 $recognizedCount/14 个候选昵称"))
+                if (recognizedCount >= 10) {
                     val key = allNames.joinToString("|")
-                    if (key != lastUploadKey) {
-                        lastUploadKey = key
-                        uploadRoster(roster)
-                    }
+                    if (key != lastUploadKey) { lastUploadKey = key; uploadRoster(roster) }
                 }
             }
             .addOnCompleteListener {
+                if (!cropped.isRecycled) cropped.recycle()
                 if (!frame.isRecycled) frame.recycle()
                 recognizer.close()
             }
