@@ -10,8 +10,8 @@ android {
         applicationId = "com.wotbradar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -29,5 +29,4 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
-    implementation("dev.rikka.shizuku:api:13.1.5")
 }
