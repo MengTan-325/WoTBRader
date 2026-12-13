@@ -85,7 +85,7 @@ private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onSe
                 0 -> BattleScreen(Modifier.padding(padding), onStartCapture, onStopCapture)
                 1 -> ReplayScreen(Modifier.padding(padding), replay) { picker.launch(arrayOf("*/*")) }
                 else -> SettingsScreen(Modifier.padding(padding), server, { server = it; onServerChanged(it) }, shizukuState) {
-                    shizukuState = ShizukuBridge.requestAccess(this@RadarContextHolder.context)
+                    shizukuState = ShizukuBridge.requestAccess(context)
                 }
             }
         }
@@ -93,8 +93,6 @@ private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onSe
 }
 
 // Kept as a small helper so the Shizuku action can be invoked from Compose.
-private object RadarContextHolder { lateinit var context: Context }
-
 @Composable
 private fun BattleScreen(modifier: Modifier, start: () -> Unit, stop: () -> Unit) {
     var running by remember { mutableStateOf(false) }
@@ -131,8 +129,8 @@ private fun BattleScreen(modifier: Modifier, start: () -> Unit, stop: () -> Unit
                 Text("14 个位置", color = Muted, fontSize = 12.sp)
             }
         }
-        items(14) { index ->
-            PlayerSlot(index + 1, if (index < 7) "己方" else "敌方")
+        for (index in 0 until 14) {
+            item { PlayerSlot(index + 1, if (index < 7) "己方" else "敌方") }
         }
         item { Text("说明：灰色栏表示尚无查询结果。当前需要配置兼容的服务器 API 后才能显示真实玩家数据。", color = Muted, fontSize = 12.sp) }
     }
