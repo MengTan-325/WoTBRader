@@ -85,7 +85,7 @@ private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onSe
                 0 -> BattleScreen(Modifier.padding(padding), onStartCapture, onStopCapture)
                 1 -> ReplayScreen(Modifier.padding(padding), replay) { picker.launch(arrayOf("*/*")) }
                 else -> SettingsScreen(Modifier.padding(padding), server, { server = it; onServerChanged(it) }, shizukuState) {
-                    shizukuState = ShizukuBridge.requestAccess(context)
+                    shizukuState = ShizukuBridge.requestAccess(context) { result -> shizukuState = result }
                 }
             }
         }
@@ -130,19 +130,19 @@ private fun BattleScreen(modifier: Modifier, start: () -> Unit, stop: () -> Unit
             }
         }
         for (index in 0 until 14) {
-            item { PlayerSlot(index + 1, if (index < 7) "己方" else "敌方") }
+            item { PlayerSlot(index + 1, if (index < 7) "己方" else "敌方", "") }
         }
         item { Text("说明：灰色栏表示尚无查询结果。当前需要配置兼容的服务器 API 后才能显示真实玩家数据。", color = Muted, fontSize = 12.sp) }
     }
 }
 
 @Composable
-private fun PlayerSlot(number: Int, side: String) {
+private fun PlayerSlot(number: Int, side: String, nickname: String) {
     Row(Modifier.fillMaxWidth().background(Color(0xFFE7E9ED), RoundedCornerShape(12.dp)).padding(horizontal = 13.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(number.toString().padStart(2, '0'), color = Color(0xFF818895), fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("$side · 等待识别", color = Color(0xFF858B95), fontWeight = FontWeight.Medium)
+            Text(nickname.ifBlank { "未识别" }, color = Color(0xFF858B95), fontWeight = FontWeight.Medium)
             Text(" ", fontSize = 11.sp)
         }
         Text("—", color = Color(0xFF9AA0AA))
