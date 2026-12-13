@@ -1,7 +1,11 @@
 package com.wotbradar
 
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -12,8 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,145 +31,166 @@ import androidx.compose.ui.unit.sp
 private val Ink = Color(0xFF17243A)
 private val Muted = Color(0xFF778398)
 private val Accent = Color(0xFF356AE6)
-private val CanvasColor = Color(0xFFF4F6FA)
+private val Page = Color(0xFFF3F5F9)
 
 class MainActivity : ComponentActivity() {
+    private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val service = Intent(this, BattleCaptureService::class.java).apply {
+                putExtra(BattleCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(BattleCaptureService.EXTRA_RESULT_DATA, result.data)
+                putExtra(BattleCaptureService.EXTRA_SERVER_URL, getSharedPreferences("radar", MODE_PRIVATE).getString("server", "") ?: "")
+            }
+            startForegroundService(service)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { RadarApp() }
+        setContent { RadarApp(
+            onStartCapture = {
+                val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                projectionLauncher.launch(manager.createScreenCaptureIntent())
+            },
+            onStopCapture = { stopService(Intent(this, BattleCaptureService::class.java)) },
+            onServerChanged = { getSharedPreferences("radar", MODE_PRIVATE).edit().putString("server", it).apply() }
+        ) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RadarApp() {
-    var query by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var replayName by remember { mutableStateOf("尚未选择回放文件") }
-    var showDemo by remember { mutableStateOf(false) }
-    val replayPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) replayName = uri.lastPathSegment ?: "已选择回放文件"
+private fun RadarApp(onStartCapture: () -> Unit, onStopCapture: () -> Unit, onServerChanged: (String) -> Unit) {
+    var tab by remember { mutableIntStateOf(0) }
+    var server by remember { mutableStateOf("") }
+    var replay by remember { mutableStateOf("尚未选择 Replay 文件") }
+    var shizukuState by remember { mutableStateOf("未检测（当前版本提供适配入口）") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) replay = queryDisplayName(context, uri)
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = CanvasColor, surface = Color.White, onBackground = Ink, onSurface = Ink)) {
-        Scaffold(containerColor = CanvasColor, bottomBar = {
+    LaunchedEffect(Unit) {
+        server = context.getSharedPreferences("radar", Context.MODE_PRIVATE).getString("server", "") ?: ""
+        shizukuState = if (ShizukuBridge.isAvailable()) "已检测到 Shizuku" else "未检测到 Shizuku"
+    }
+    MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Page, surface = Color.White, onSurface = Ink)) {
+        Scaffold(containerColor = Page, bottomBar = {
             NavigationBar(containerColor = Color.White) {
-                NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 }, icon = { Icon(Icons.Default.Search, null) }, label = { Text("查询") })
-                NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Default.CloudUpload, null) }, label = { Text("回放上传") })
-                NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 }, icon = { Icon(Icons.Default.Timeline, null) }, label = { Text("数据") })
+                NavigationBarItem(tab == 0, { tab = 0 }, icon = { Icon(Icons.Default.Screenshot, null) }, label = { Text("战斗识别") })
+                NavigationBarItem(tab == 1, { tab = 1 }, icon = { Icon(Icons.Default.CloudUpload, null) }, label = { Text("Replay") })
+                NavigationBarItem(tab == 2, { tab = 2 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("设置") })
             }
         }) { padding ->
-            when (selectedTab) {
-                0 -> SearchScreen(Modifier.padding(padding), query, { query = it }, showDemo) { showDemo = query.isNotBlank() }
-                1 -> UploadScreen(Modifier.padding(padding), replayName) { replayPicker.launch(arrayOf("*/*")) }
-                else -> DataScreen(Modifier.padding(padding))
+            when (tab) {
+                0 -> BattleScreen(Modifier.padding(padding), onStartCapture, onStopCapture)
+                1 -> ReplayScreen(Modifier.padding(padding), replay) { picker.launch(arrayOf("*/*")) }
+                else -> SettingsScreen(Modifier.padding(padding), server, { server = it; onServerChanged(it) }, shizukuState) {
+                    shizukuState = ShizukuBridge.requestAccess(this@RadarContextHolder.context)
+                }
             }
         }
     }
 }
 
+// Kept as a small helper so the Shizuku action can be invoked from Compose.
+private object RadarContextHolder { lateinit var context: Context }
+
 @Composable
-fun SearchScreen(modifier: Modifier, query: String, onQueryChange: (String) -> Unit, showDemo: Boolean, onSearch: () -> Unit) {
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun BattleScreen(modifier: Modifier, start: () -> Unit, stop: () -> Unit) {
+    var running by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("尚未开始屏幕捕获") }
+    val slots = remember { List(14) { it + 1 } }
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("WoTB RADAR", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text("战场加载界面 · 14 人自动识别", color = Muted, fontSize = 13.sp)
+            }
+        }
+        item {
+            Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("屏幕捕获", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Spacer(Modifier.weight(1f))
+                    Surface(color = if (running) Color(0xFFE8F6ED) else Color(0xFFF0F2F5), shape = RoundedCornerShape(20.dp)) {
+                        Text(if (running) "运行中" else "未启动", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = if (running) Color(0xFF23834B) else Muted, fontSize = 12.sp)
+                    }
+                }
+                Text("进入游戏前启动捕获。Android 会弹出系统授权窗口；授权后应用分析屏幕帧，尝试识别战场加载名单。", color = Muted, fontSize = 13.sp)
+                Button(onClick = { start(); running = true; status = "等待战场加载名单出现" }, modifier = Modifier.fillMaxWidth()) { Text("授权并开始自动识别") }
+                OutlinedButton(onClick = { stop(); running = false; status = "已停止" }, modifier = Modifier.fillMaxWidth()) { Text("停止捕获") }
+                Text(status, color = Muted, fontSize = 12.sp)
+            }
+        }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("WoTB RADAR", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                    Text("坦克世界闪击战 · 中国服", color = Muted, fontSize = 13.sp)
-                }
-                Surface(color = Color(0xFFEAF0FF), shape = RoundedCornerShape(20.dp)) {
-                    Text("V0.1 原型", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Accent, fontSize = 12.sp)
-                }
+                Icon(Icons.Default.Groups, null, tint = Accent)
+                Spacer(Modifier.width(8.dp))
+                Text("本场玩家数据", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Spacer(Modifier.weight(1f))
+                Text("14 个位置", color = Muted, fontSize = 12.sp)
             }
         }
-        item {
-            Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("玩家战绩查询", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = query, onValueChange = onQueryChange, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("输入玩家昵称或玩家 ID") }, leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(14.dp))
-                Button(onClick = onSearch, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("查询玩家") }
-                Text("提示：当前为本地演示数据，尚未连接服务器。", color = Muted, fontSize = 12.sp)
-            }
+        items(14) { index ->
+            PlayerSlot(index + 1, if (index < 7) "己方" else "敌方")
         }
-        if (showDemo) item { PlayerCard(query.trim().ifBlank { "示例玩家" }) }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("功能概览", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FeatureTile("玩家资料", "胜率 / 场次", Modifier.weight(1f))
-                    FeatureTile("战斗回放", "上传 / 解析", Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FeatureTile("数据趋势", "历史快照", Modifier.weight(1f))
-                    FeatureTile("队伍分析", "14 人统计", Modifier.weight(1f))
-                }
-            }
+        item { Text("说明：灰色栏表示尚无查询结果。当前需要配置兼容的服务器 API 后才能显示真实玩家数据。", color = Muted, fontSize = 12.sp) }
+    }
+}
+
+@Composable
+private fun PlayerSlot(number: Int, side: String) {
+    Row(Modifier.fillMaxWidth().background(Color(0xFFE7E9ED), RoundedCornerShape(12.dp)).padding(horizontal = 13.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(number.toString().padStart(2, '0'), color = Color(0xFF818895), fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("$side · 等待识别", color = Color(0xFF858B95), fontWeight = FontWeight.Medium)
+            Text(" ", fontSize = 11.sp)
+        }
+        Text("—", color = Color(0xFF9AA0AA))
+    }
+}
+
+@Composable
+private fun ReplayScreen(modifier: Modifier, replay: String, choose: () -> Unit) {
+    Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Replay 管理", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text("普通文件选择可直接使用；Shizuku 自动发现功能需要后续针对国服 Replay 实际目录完成适配。", color = Muted)
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("手动选择回放", fontWeight = FontWeight.Bold)
+            Text(replay, color = Muted, fontSize = 13.sp)
+            Button(onClick = choose, modifier = Modifier.fillMaxWidth()) { Text("选择 Replay 文件") }
+            Text("当前版本仅取得文件访问 URI，尚未上传或解析。", color = Muted, fontSize = 12.sp)
+        }
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Shizuku 适配", fontWeight = FontWeight.Bold)
+            Text("设置页可检测 Shizuku 服务。真正读取受限目录还需要配套用户服务及设备权限验证。", color = Muted, fontSize = 13.sp)
         }
     }
 }
 
 @Composable
-fun PlayerCard(name: String) {
-    Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text("玩家资料 · 演示数据", color = Muted, fontSize = 12.sp)
-            }
-            Surface(color = Color(0xFFEAF7EF), shape = RoundedCornerShape(12.dp)) {
-                Text("演示", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), color = Color(0xFF23834B), fontSize = 12.sp)
-            }
+private fun SettingsScreen(modifier: Modifier, server: String, onServer: (String) -> Unit, shizuku: String, onShizuku: () -> Unit) {
+    Column(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("服务器地址", fontWeight = FontWeight.Bold)
+            OutlinedTextField(server, onServer, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("https://example.com") })
+            Text("服务端接口协议尚未确定。配置地址后，当前版本仍不会假定接口格式。", color = Muted, fontSize = 12.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCell("总场次", "12,580", Modifier.weight(1f))
-            StatCell("胜率", "58.6%", Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Shizuku 状态", fontWeight = FontWeight.Bold)
+            Text(shizuku, color = Muted, fontSize = 13.sp)
+            OutlinedButton(onClick = onShizuku, modifier = Modifier.fillMaxWidth()) { Text("检测 / 请求 Shizuku 授权") }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCell("场均伤害", "1,865", Modifier.weight(1f))
-            StatCell("场均击毁", "1.42", Modifier.weight(1f))
-        }
-        Text("数据更新时间：演示数据", color = Muted, fontSize = 11.sp)
+        Text("版本 V0.2 · 战斗画面捕获与 OCR 基础框架", color = Muted, fontSize = 12.sp)
     }
 }
 
-@Composable
-fun StatCell(label: String, value: String, modifier: Modifier) {
-    Column(modifier.background(Color(0xFFF5F7FB), RoundedCornerShape(14.dp)).padding(12.dp)) {
-        Text(label, color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.height(5.dp))
-        Text(value, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+private fun queryDisplayName(context: Context, uri: Uri): String {
+    var name = uri.lastPathSegment ?: "已选择文件"
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) name = it.getString(0) ?: name
     }
-}
-
-@Composable
-fun FeatureTile(title: String, subtitle: String, modifier: Modifier) {
-    Column(modifier.background(Color.White, RoundedCornerShape(16.dp)).padding(14.dp)) {
-        Text(title, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        Text(subtitle, color = Muted, fontSize = 12.sp)
-    }
-}
-
-@Composable
-fun UploadScreen(modifier: Modifier, replayName: String, onPick: () -> Unit) {
-    Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("回放上传", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("选择设备中的战斗回放文件，后续版本将上传至服务器解析。", color = Muted)
-        Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(20.dp)).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Icon(Icons.Default.CloudUpload, null, tint = Accent, modifier = Modifier.size(36.dp))
-            Text("选择 Replay 文件", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text(replayName, color = Muted, fontSize = 13.sp)
-            Button(onClick = onPick, modifier = Modifier.fillMaxWidth()) { Text("从手机选择文件") }
-            Text("当前版本只完成文件选择，不会上传或解析文件。", color = Muted, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-fun DataScreen(modifier: Modifier) {
-    Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("数据中心", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text("当前为 V0.1 原型，服务器尚未接入。", color = Muted)
-        FeatureTile("已查询玩家", "本地演示：暂未统计", Modifier.fillMaxWidth())
-        FeatureTile("已上传回放", "本地演示：0 个文件", Modifier.fillMaxWidth())
-        FeatureTile("服务器连接", "尚未配置", Modifier.fillMaxWidth())
-    }
+    return name
 }
